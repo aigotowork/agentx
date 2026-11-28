@@ -78,12 +78,21 @@ fn sweep_due(db: &AgentxDb, now: f64) -> ServiceResult<bool> {
 }
 
 fn cleanup_remote(db: &AgentxDb, now: f64) -> ServiceResult<()> {
-    let times: std::collections::HashMap<_, _> = db.kv_prefix("relay_sync_time_").map_err(internal)?.into_iter().collect();
-    for row in db.iter_instances_full().map_err(internal)? {
-        let Some(device) = &row.origin_device_id else {
+    // Start from current remote rows. Each sync time is an exact KV key;
+    // a prefix LIKE would scan unrelated KV history even with no remote Agents.
+    let instances = db.iter_instances_full().map_err(internal)?;
+    let mut times = std::collections::HashMap::new();
+    for row in &instances {
+        let Some(device) = row.origin_device_id.as_deref() else {
             continue;
         };
-        let last = times.get(&format!("relay_sync_time_{device}")).and_then(|value| value.parse::<f64>().ok()).unwrap_or(0.0);
+        let last = match times.entry(device) {
+            std::collections::hash_map::Entry::Occupied(entry) => *entry.get(),
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                let synced_at = db.kv_get(&format!("relay_sync_time_{}", entry.key())).map_err(internal)?;
+                *entry.insert(synced_at.and_then(|value| value.parse::<f64>().ok()).unwrap_or(0.0))
+            }
+        };
         if last > 0.0 && now - last <= 90.0 {
             continue;
         }
