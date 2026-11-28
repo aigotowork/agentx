@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.7.37]
+
+- Speed up cold `agentx list` by checking Relay sync times only for devices with current remote Agents. Listing no longer scans unrelated KV history, and stale remote entries still expire as before.
+
 ## [0.7.36]
 
 - Use `agentx docs` for the CLI reference, configuration guide and workflow authoring documentation. Use `agentx events sub --help` for one-time reminder examples and outcome checks.
