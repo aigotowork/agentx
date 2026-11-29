@@ -374,6 +374,47 @@ fn iam_defaults_send_and_listen_to_the_injected_process_identity() {
 }
 
 #[test]
+fn iam_defaults_to_a_bound_codex_thread_when_shell_exports_are_filtered() {
+    use std::io::Write;
+    use std::process::Stdio;
+
+    let h = Agentx::new();
+    let process_id = "codex-filtered-shell";
+    let sender = start_provider_process(&h, "codex", process_id);
+    let recipient = h.start();
+    let thread = "019b9679-937c-7946-ae12-639027f33207";
+    let sessions = h.codex_home.join("sessions");
+    std::fs::create_dir_all(&sessions).unwrap();
+    let transcript = sessions.join(format!("rollout-2026-11-29T01-00-00-{thread}.jsonl"));
+    std::fs::write(&transcript, "").unwrap();
+    let mut hook = h.cmd().env("AGENTX_PROCESS_ID", process_id).env("AGENTX_TOOL", "codex").arg("codex-sessionstart").stdin(Stdio::piped()).spawn().unwrap();
+    let payload = serde_json::json!({"session_id": thread, "transcript_path": transcript, "cwd": h.workspace, "hook_event_name": "SessionStart", "source": "startup"});
+    hook.stdin.take().unwrap().write_all(payload.to_string().as_bytes()).unwrap();
+    assert!(hook.wait().unwrap().success());
+    assert_eq!(h.instance_json(&sender).unwrap().unwrap()["session_id"], thread);
+
+    for (id_var, flags, message) in [("CODEX_THREAD_ID", None, "plain sender"), ("CODEX_SESSION_ID", Some("--json"), "direct sender")] {
+        let mut cmd = h.cmd();
+        cmd.env(id_var, thread).args(["send", &format!("@{recipient}"), "--intent", "inform"]).args(flags).args(["--", message]);
+        let out = cmd.output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+    }
+    let child = h.cmd().env("CODEX_SESSION_ID", thread).env("CODEX_THREAD_ID", "unregistered-child").args(["send", &format!("@{recipient}"), "--", "wrong sender"]).output().unwrap();
+    assert!(!child.status.success(), "unregistered child must not use the root's identity: {child:?}");
+    let (code, output, error) = h.run(["listen", "--iam", &recipient, "--timeout", "1", "--json"]);
+    assert_eq!(code, 0, "output={output} error={error}");
+    let messages: Vec<_> = output.lines().filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok()).filter(|message| message["from"] == sender).map(|message| message["text"].as_str().unwrap().to_owned()).collect();
+    assert_eq!(messages, ["plain sender", "direct sender"]);
+
+    let (code, output, error) = h.run(["--iam", &recipient, "send", &format!("@{sender}"), "--intent", "inform", "--", "for the bound thread"]);
+    assert_eq!(code, 0, "output={output} error={error}");
+    let out = h.cmd().env("CODEX_THREAD_ID", thread).args(["listen", "--timeout", "1", "--json"]).output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert!(stdout.lines().filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok()).any(|message| message["from"] == recipient && message["text"] == "for the bound thread"), "{stdout}");
+}
+
+#[test]
 fn iam_explicit_caller_and_start_registration_have_separate_parameters() {
     let h = Agentx::new();
     let (code, output, error) = h.run(["start", "--name", "caller"]);

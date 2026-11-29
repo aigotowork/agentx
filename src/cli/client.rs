@@ -35,7 +35,7 @@ impl Session {
 
     /// Build the submission caller without resolving presentation-only actor
     /// data. Shared Codex still needs its exact thread attachment before a write.
-    pub(crate) fn for_direct_send(name: Option<&str>, go: bool) -> ServiceResult<Option<Self>> {
+    pub(crate) fn for_direct_send(name: Option<&str>, go: bool, require_sender: bool) -> ServiceResult<Option<Self>> {
         let mut invocation = InvocationContext::capture()?;
         invocation.explicit_name = name.map(str::to_owned);
         apply_environment_identity_fallback(&mut invocation);
@@ -43,6 +43,9 @@ impl Session {
         let runtime = crate::runtime::context::AgentxContext::from_env(&invocation.environment, invocation.cwd.clone());
         if crate::integrations::codex::roots::is_shared_context(&runtime) {
             return Ok(None);
+        }
+        if require_sender {
+            apply_codex_session_fallback(&mut invocation, &runtime);
         }
         let client = Client::connect(scope, invocation.clone())?;
         let command = CommandContext { explicit_name: invocation.explicit_name.clone(), identity: None, go, identity_warning: None };
@@ -60,9 +63,13 @@ impl Session {
         let explicit = invocation.explicit_name.clone();
         let name = explicit.as_deref();
         let (scope, _) = crate::paths::resolve_agentx_dir_from_env(&invocation.environment, &invocation.cwd);
-        let mut client = Client::connect(scope, invocation.clone())?;
         let runtime = crate::runtime::context::AgentxContext::from_env(&invocation.environment, invocation.cwd.clone()).with_environment_file_keys(invocation.environment_file_keys.clone()).with_tty(invocation.stdin_is_tty, invocation.stdout_is_tty);
-        if crate::integrations::codex::roots::is_shared_context(&runtime) {
+        let shared = crate::integrations::codex::roots::is_shared_context(&runtime);
+        if require_identity && !shared {
+            apply_codex_session_fallback(&mut invocation, &runtime);
+        }
+        let mut client = Client::connect(scope, invocation.clone())?;
+        if shared {
             let store = crate::agents::service::RemoteAttachments::new(client.clone());
             let attachment = crate::integrations::codex::roots::resolve_shared_attachment(&store, &runtime, runtime.codex_thread_id.as_deref().unwrap_or(""))
                 .map_err(|error| ServiceError::IdentityRequired(error.to_string()))?
@@ -70,7 +77,7 @@ impl Session {
             invocation.activation_target = Some(attachment.target);
             client = client.with_invocation(invocation.clone());
         }
-        let has_claim = name.is_some() || invocation.process_binding_id.is_some() || invocation.activation_target.is_some() || invocation.environment.contains_key("AGENTX_CLAUDE_ACTOR_SESSION");
+        let has_claim = name.is_some() || invocation.process_binding_id.is_some() || invocation.provider_session.is_some() || invocation.activation_target.is_some() || invocation.environment.contains_key("AGENTX_CLAUDE_ACTOR_SESSION");
         let mut actor = if has_claim {
             match client.call(Request::Participants(Participants::Resolve)) {
                 Ok(Response::Participants(ParticipantResult::Actor(actor))) => Some(actor),
@@ -225,6 +232,21 @@ fn apply_environment_identity_fallback(invocation: &mut InvocationContext) {
         && let Some(name) = invocation.environment.get("AGENTX_INSTANCE_NAME").filter(|name| !name.is_empty())
     {
         invocation.explicit_name = Some(name.clone());
+    }
+}
+
+/// Codex shell policy can filter AgentX's exports while keeping the native
+/// thread ID. Ask the selected daemon for an existing legacy session binding.
+/// If Codex exposes both IDs, a child thread must not borrow the root's ID.
+fn apply_codex_session_fallback(invocation: &mut InvocationContext, runtime: &crate::runtime::context::AgentxContext) {
+    if runtime.tool != crate::integrations::tool::Tool::Codex || invocation.explicit_name.is_some() || invocation.process_binding_id.is_some() || invocation.provider_session.is_some() {
+        return;
+    }
+    let thread = invocation.environment.get("CODEX_THREAD_ID").filter(|id| !id.is_empty()).or(runtime.codex_thread_id.as_ref());
+    if let Some(thread) = thread {
+        // Shared Codex is handled separately and requires an execution plus
+        // canonical home. An empty scope only claims a legacy session.
+        invocation.provider_session = Some(crate::agents::attachments::ProviderSessionKey { provider: "codex".into(), scope: String::new(), session_id: thread.clone() });
     }
 }
 

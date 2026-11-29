@@ -76,10 +76,13 @@ pub(crate) fn resolve_actor(db: &AgentxDb, context: &RequestContext) -> ServiceR
         // read-only current attachment/session bindings instead.
         if let Some(name) = db.get_session_binding(&session.session_id).map_err(internal)? {
             let resolved = row(db, &name)?;
-            if resolved.record.tool != session.provider {
+            if resolved.record.tool != session.provider || (session.scope.is_empty() && resolved.record.session_id.as_deref() != Some(session.session_id.as_str())) {
                 return Err(ServiceError::StaleFence);
             }
             return Ok(resolved);
+        }
+        if session.scope.is_empty() {
+            return Err(ServiceError::IdentityRequired("no current AgentX participant for this provider session".into()));
         }
         let target: Option<String> = db
             .conn()
