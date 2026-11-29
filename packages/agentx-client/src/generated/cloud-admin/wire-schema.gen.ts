@@ -1116,7 +1116,7 @@ export const wireDocument = {
       "name": "PolyForm-Noncommercial-1.0.0"
     },
     "title": "AgentX Deployment Administration",
-    "version": "0.7.37"
+    "version": "0.7.38"
   },
   "openapi": "3.1.0",
   "paths": {

@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.7.38]
+
+- Resolve the caller for `agentx send` and `agentx listen` from an already registered Codex thread when the tool shell filters out AgentX's identity variables. Shared Codex sessions still require their exact attachment.
+
 ## [0.7.37]
 
 - Speed up cold `agentx list` by checking Relay sync times only for devices with current remote Agents. Listing no longer scans unrelated KV history, and stale remote entries still expire as before.

@@ -999,8 +999,9 @@ fn dispatch_native_command(cmd: &str, args: &[String]) -> i32 {
         parsed.had_separator = cmd_argv.iter().any(|argument| argument == "--");
         let directory_selected = parsed.dir.is_some() || parsed.workspace.is_some();
         let observe_only = parsed.delivery_status.is_some() || parsed.receipt.is_some();
+        let require_sender = !observe_only && parsed.sender_name().is_none();
         if observe_only || (!directory_selected && (parsed.quiet || parsed.json)) {
-            match crate::cli::client::Session::for_direct_send(flags.name.as_deref(), flags.go) {
+            match crate::cli::client::Session::for_direct_send(flags.name.as_deref(), flags.go, require_sender) {
                 Ok(Some(session)) => return crate::cli::commands::send::cmd_send_client(&session, &parsed),
                 Ok(None) => {} // Resolve the exact shared provider attachment below.
                 Err(error) => {
@@ -1009,7 +1010,7 @@ fn dispatch_native_command(cmd: &str, args: &[String]) -> i32 {
                 }
             }
         }
-        let connect = if observe_only || parsed.sender_name().is_some() || directory_selected { crate::cli::client::Session::connect } else { crate::cli::client::Session::connect_required };
+        let connect = if require_sender { crate::cli::client::Session::connect_required } else { crate::cli::client::Session::connect };
         let session = match connect(flags.name.as_deref(), flags.go) {
             Ok(session) => session,
             Err(error) => {
